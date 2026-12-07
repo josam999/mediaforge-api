@@ -179,12 +179,20 @@ def audio_options(data: Dict[str, Any], fs: Dict[str, List[Dict[str, Any]]],
     return out
 
 
-def fetch(url: str, dest: str, on_progress=None, ua: str = UA) -> int:
-    """Download a stream URL to dest, reporting progress 0-100.
+def _open_stream(target: str, start, end, ua: str):
+    headers = {"User-Agent": ua}
+    if start is not None:
+        headers["Range"] = f"bytes={start}-{end}"
+    return urllib.request.urlopen(urllib.request.Request(target, headers=headers), timeout=60)
 
-    googlevideo answers direct requests from any address after its own redirect,
-    which is far faster than relaying the bytes, so try direct first and fall
-    back to the resolver proxy only if that fails.
+
+def fetch(url: str, dest: str, on_progress=None, ua: str = UA,
+          chunk: int = 4194304) -> int:
+    """Download a stream URL to dest in byte ranges, reporting progress 0-100.
+
+    googlevideo throttles a single long request to a crawl but serves ranged
+    requests at full speed, so pull the file in chunks. Direct first; if that
+    fails, fall back to the resolver proxy.
     """
     targets = [url]
     if PROXY and "googlevideo.com" in url:
@@ -193,20 +201,34 @@ def fetch(url: str, dest: str, on_progress=None, ua: str = UA) -> int:
     last = None
     for idx, target in enumerate(targets):
         try:
-            req = urllib.request.Request(target, headers={"User-Agent": ua})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                total = int(r.headers.get("Content-Length") or 0)
-                got = 0
-                with open(dest, "wb") as fh:
-                    while True:
-                        chunk = r.read(262144)
-                        if not chunk:
-                            break
-                        fh.write(chunk)
-                        got += len(chunk)
-                        if on_progress and total:
-                            on_progress(min(99.0, got * 100.0 / total), got, total)
-            return got
+            got = 0
+            total = 0
+            with open(dest, "wb") as fh:
+                while True:
+                    with _open_stream(target, got, got + chunk - 1, ua) as r:
+                        cr = r.headers.get("Content-Range") or ""
+                        if "/" in cr:
+                            try:
+                                total = int(cr.rsplit("/", 1)[1])
+                            except ValueError:
+                                total = 0
+                        elif got == 0:
+                            cl = r.headers.get("Content-Length")
+                            total = int(cl) if cl else 0
+                        body = r.read()
+                    if not body:
+                        break
+                    fh.write(body)
+                    got += len(body)
+                    if on_progress and total:
+                        on_progress(min(99.0, got * 100.0 / total), got, total)
+                    if total and got >= total:
+                        break
+                    if not cr:
+                        break
+            if got:
+                return got
+            raise IOError("empty stream")
         except Exception as exc:  # noqa: BLE001
             last = exc
             if idx == len(targets) - 1:
