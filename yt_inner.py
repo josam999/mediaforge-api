@@ -180,22 +180,35 @@ def audio_options(data: Dict[str, Any], fs: Dict[str, List[Dict[str, Any]]],
 
 
 def fetch(url: str, dest: str, on_progress=None, ua: str = UA) -> int:
-    """Download a stream URL to dest, reporting progress 0-100."""
+    """Download a stream URL to dest, reporting progress 0-100.
+
+    googlevideo answers direct requests from any address after its own redirect,
+    which is far faster than relaying the bytes, so try direct first and fall
+    back to the resolver proxy only if that fails.
+    """
+    targets = [url]
     if PROXY and "googlevideo.com" in url:
         name = os.path.basename(dest) or "stream"
-        url = f"{PROXY}/dl?u={urllib.parse.quote(url, safe='')}&n={urllib.parse.quote(name)}"
-    req = urllib.request.Request(url, headers={"User-Agent": ua})
-    total = 0
-    got = 0
-    with urllib.request.urlopen(req, timeout=60) as r:
-        total = int(r.headers.get("Content-Length") or 0)
-        with open(dest, "wb") as fh:
-            while True:
-                chunk = r.read(262144)
-                if not chunk:
-                    break
-                fh.write(chunk)
-                got += len(chunk)
-                if on_progress and total:
-                    on_progress(min(99.0, got * 100.0 / total), got, total)
-    return got
+        targets.append(f"{PROXY}/dl?u={urllib.parse.quote(url, safe='')}&n={urllib.parse.quote(name)}")
+    last = None
+    for idx, target in enumerate(targets):
+        try:
+            req = urllib.request.Request(target, headers={"User-Agent": ua})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                total = int(r.headers.get("Content-Length") or 0)
+                got = 0
+                with open(dest, "wb") as fh:
+                    while True:
+                        chunk = r.read(262144)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        got += len(chunk)
+                        if on_progress and total:
+                            on_progress(min(99.0, got * 100.0 / total), got, total)
+            return got
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            if idx == len(targets) - 1:
+                raise
+    raise last
