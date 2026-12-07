@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 import yt_dlp
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 WORK = Path(os.environ.get("MEDIAFORGE_WORK", "/tmp/mediaforge"))
 WORK.mkdir(parents=True, exist_ok=True)
 
@@ -226,6 +226,29 @@ def root():
 @app.get("/health")
 def health():
     return {"ok": True, "ffmpeg": bool(FFMPEG)}
+
+
+@app.get("/api/diag")
+def api_diag(url: str):
+    """Report what each YouTube client does from this server's IP."""
+    url = clean_url(url)
+    out = {"version": APP_VERSION, "clients": []}
+    for client in [None, "android_vr", "tv", "ios", "mweb", "web"]:
+        opts = base_opts()
+        if client:
+            opts["extractor_args"] = {"youtube": {"player_client": [client]}}
+        rec = {"client": client or "default"}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            rec["ok"] = True
+            rec["title"] = (info.get("title") or "")[:60]
+            rec["formats"] = len(info.get("formats") or [])
+        except Exception as exc:  # noqa: BLE001
+            rec["ok"] = False
+            rec["error"] = re.sub(r"\x1b\[[0-9;]*m", "", str(exc))[:200].replace("\n", " ")
+        out["clients"].append(rec)
+    return out
 
 
 @app.get("/api/info")
