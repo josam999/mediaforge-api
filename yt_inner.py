@@ -1,0 +1,182 @@
+"""YouTube access through YouTube's own innertube player API.
+
+Datacenter hosts are refused by YouTube's web page path, but the ANDROID_VR
+player client answers with the full format list, exact byte sizes and direct
+stream URLs, so nothing has to be guessed or deciphered.
+"""
+import json
+import re
+import urllib.request
+from typing import Any, Dict, List, Optional
+
+UA = ("com.google.android.apps.youtube.vr.oculus/1.60.19 "
+      "(Linux; U; Android 12; en_US; Quest 3) gzip")
+CLIENT = {
+    "clientName": "ANDROID_VR", "clientVersion": "1.60.19",
+    "deviceMake": "Oculus", "deviceModel": "Quest 3",
+    "androidSdkVersion": 32, "osName": "Android", "osVersion": "12",
+    "hl": "en", "gl": "US",
+}
+
+
+class InnertubeError(Exception):
+    pass
+
+
+def video_id(url: str) -> Optional[str]:
+    m = re.search(r"(?:v=|/shorts/|youtu\.be/|/embed/|/live/)([A-Za-z0-9_-]{11})", url or "")
+    return m.group(1) if m else None
+
+
+def is_youtube(url: str) -> bool:
+    return "youtube.com" in (url or "") or "youtu.be" in (url or "")
+
+
+def player(url: str) -> Dict[str, Any]:
+    vid = video_id(url)
+    if not vid:
+        raise InnertubeError("مش لاقي رقم الفيديو في الرابط")
+    body = json.dumps({
+        "context": {"client": CLIENT},
+        "videoId": vid,
+        "contentCheckOk": True,
+        "racyCheckOk": True,
+    }).encode()
+    req = urllib.request.Request(
+        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false", data=body,
+        headers={"Content-Type": "application/json", "User-Agent": UA,
+                 "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.60.19"})
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+    except Exception as exc:  # noqa: BLE001
+        raise InnertubeError(f"تعذر الوصول لبيانات الفيديو: {exc}") from exc
+
+    status = (data.get("playabilityStatus") or {})
+    if status.get("status") != "OK":
+        reason = status.get("reason") or status.get("status") or "غير متاح"
+        raise InnertubeError(f"الفيديو مش متاح: {reason}")
+    if not (data.get("streamingData") or {}).get("adaptiveFormats"):
+        raise InnertubeError("مفيش صيغ متاحة للفيديو ده")
+    return data
+
+
+def _num(v) -> Optional[int]:
+    try:
+        return int(v)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def formats(data: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    sd = data.get("streamingData") or {}
+    out = {"video": [], "audio": [], "progressive": []}
+    for f in sd.get("adaptiveFormats") or []:
+        mime = f.get("mimeType") or ""
+        rec = {
+            "itag": f.get("itag"), "url": f.get("url"), "mime": mime,
+            "size": _num(f.get("contentLength")),
+            "height": f.get("height"), "fps": f.get("fps"),
+            "bitrate": f.get("bitrate"), "codec": mime.split('"')[1] if '"' in mime else "",
+            "ext": "mp4" if "mp4" in mime else ("webm" if "webm" in mime else "bin"),
+        }
+        if mime.startswith("video/"):
+            out["video"].append(rec)
+        elif mime.startswith("audio/"):
+            out["audio"].append(rec)
+    for f in sd.get("formats") or []:
+        mime = f.get("mimeType") or ""
+        if not mime.startswith("video/"):
+            continue
+        out["progressive"].append({
+            "itag": f.get("itag"), "url": f.get("url"), "mime": mime,
+            "size": _num(f.get("contentLength")), "height": f.get("height"),
+            "fps": f.get("fps"), "ext": "mp4" if "mp4" in mime else "webm",
+        })
+    return out
+
+
+def best_audio(fs: Dict[str, List[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    audio = [a for a in fs["audio"] if a["size"] and a["url"]]
+    if not audio:
+        return None
+    audio.sort(key=lambda a: (1 if "mp4a" in a["codec"] else 0, a["bitrate"] or 0), reverse=True)
+    return audio[0]
+
+
+def video_options(fs: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    audio = best_audio(fs)
+    by_height: Dict[int, Dict[str, Any]] = {}
+    for v in fs["video"]:
+        h = v["height"]
+        if not h or not v["size"] or not v["url"]:
+            continue
+        pref = 2 if "avc1" in v["codec"] else (1 if "av01" in v["codec"] else 0)
+        cur = by_height.get(h)
+        if cur is None or pref > cur["_pref"]:
+            by_height[h] = {**v, "_pref": pref}
+    opts = []
+    for h in sorted(by_height, reverse=True):
+        v = by_height[h]
+        size = v["size"] + (audio["size"] if audio else 0)
+        label = f"{h}p" + (f" {int(v['fps'])}fps" if (v.get("fps") or 0) >= 50 else "")
+        opts.append({
+            "id": f"v{h}", "label": label, "height": h, "ext": "mp4",
+            "size": size, "approx": True, "codec": "h264" if "avc1" in v["codec"] else v["codec"][:12],
+            "v_itag": v["itag"], "v_url": v["url"], "v_ext": v["ext"],
+            "a_itag": audio["itag"] if audio else None,
+            "a_url": audio["url"] if audio else None, "a_ext": audio["ext"] if audio else None,
+        })
+    return opts
+
+
+def progressive_options(fs: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    out = []
+    for p in sorted(fs["progressive"], key=lambda p: p["height"] or 0, reverse=True):
+        if not p["size"] or not p["url"]:
+            continue
+        out.append({"id": f"p{p['height']}", "label": f"{p['height']}p · one file",
+                    "height": p["height"], "ext": p["ext"], "size": p["size"],
+                    "approx": False, "single_url": p["url"], "single_ext": p["ext"]})
+    return out
+
+
+def audio_options(data: Dict[str, Any], fs: Dict[str, List[Dict[str, Any]]],
+                  duration: int) -> List[Dict[str, Any]]:
+    out = []
+    a = best_audio(fs)
+    if a:
+        out.append({"id": "native", "label": f"audio {a['ext']} · as-is (no re-encode)",
+                    "ext": a["ext"], "bitrate": (a["bitrate"] or 0) // 1000,
+                    "size": a["size"], "approx": False,
+                    "a_itag": a["itag"], "a_url": a["url"], "a_ext": a["ext"]})
+    if duration:
+        for kbps in (320, 192, 128):
+            out.append({"id": f"mp3-{kbps}", "label": f"MP3 · {kbps} kbps", "ext": "mp3",
+                        "bitrate": kbps, "size": int(duration * kbps * 125), "approx": True,
+                        "a_itag": a["itag"] if a else None,
+                        "a_url": a["url"] if a else None, "a_ext": a["ext"] if a else None})
+        out.append({"id": "m4a-128", "label": "M4A · 128 kbps", "ext": "m4a", "bitrate": 128,
+                    "size": int(duration * 128 * 125), "approx": True,
+                    "a_itag": a["itag"] if a else None,
+                    "a_url": a["url"] if a else None, "a_ext": a["ext"] if a else None})
+    return out
+
+
+def fetch(url: str, dest: str, on_progress=None, ua: str = UA) -> int:
+    """Download a stream URL to dest, reporting progress 0-100."""
+    req = urllib.request.Request(url, headers={"User-Agent": ua})
+    total = 0
+    got = 0
+    with urllib.request.urlopen(req, timeout=60) as r:
+        total = int(r.headers.get("Content-Length") or 0)
+        with open(dest, "wb") as fh:
+            while True:
+                chunk = r.read(262144)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                got += len(chunk)
+                if on_progress and total:
+                    on_progress(min(99.0, got * 100.0 / total), got, total)
+    return got
