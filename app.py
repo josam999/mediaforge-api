@@ -70,6 +70,34 @@ def base_opts() -> Dict[str, Any]:
     return opts
 
 
+CLIENTS = [None, "android_vr", "tv", "ios", "mweb"]
+
+
+def extract_any(url: str, extra: Optional[Dict[str, Any]] = None,
+                download: bool = False) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Extract info, retrying with other YouTube clients when one is refused."""
+    last: Optional[Exception] = None
+    for client in CLIENTS:
+        opts = base_opts()
+        if extra:
+            opts.update(extra)
+        if client:
+            opts["extractor_args"] = {"youtube": {"player_client": [client]}}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            if info.get("entries"):
+                info = info["entries"][0]
+            if info.get("formats"):
+                return info, client
+            last = RuntimeError("no formats returned")
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+    if last:
+        raise last
+    raise RuntimeError("فشل استخراج البيانات")
+
+
 def clean_url(url: str) -> str:
     url = (url or "").strip()
     if not url:
@@ -204,10 +232,8 @@ def health():
 def api_info(url: str):
     url = clean_url(url)
     try:
+        info, client = extract_any(url)
         with yt_dlp.YoutubeDL(base_opts()) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if info.get("entries"):
-                info = info["entries"][0]
             duration = info.get("duration") or 0
             if duration and duration > MAX_DURATION_S:
                 raise HTTPException(status_code=413, detail="الفيديو أطول من 4 ساعات.")
@@ -266,10 +292,10 @@ def _run_job(job_id: str, url: str, kind: str, choice: str):
 
     try:
         _set(job_id, stage="preparing", progress=0.0, started=time.time())
+        info, client = extract_any(url)
+        if client:
+            opts["extractor_args"] = {"youtube": {"player_client": [client]}}
         with yt_dlp.YoutubeDL(base_opts()) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if info.get("entries"):
-                info = info["entries"][0]
             if kind == "video":
                 height = int(choice)
                 vids = {v["height"]: v for v in build_video_options(ydl, info)}
