@@ -21,7 +21,7 @@ CLIENT = {
 }
 
 
-PROXY = os.environ.get("YT_PROXY", "").rstrip("/")
+PROXY = os.environ.get("YT_PROXY", "https://downloadforge-resolver.josami0001.workers.dev").rstrip("/")
 
 
 class InnertubeError(Exception):
