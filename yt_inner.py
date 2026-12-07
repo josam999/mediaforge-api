@@ -5,7 +5,9 @@ player client answers with the full format list, exact byte sizes and direct
 stream URLs, so nothing has to be guessed or deciphered.
 """
 import json
+import os
 import re
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
@@ -17,6 +19,9 @@ CLIENT = {
     "androidSdkVersion": 32, "osName": "Android", "osVersion": "12",
     "hl": "en", "gl": "US",
 }
+
+
+PROXY = os.environ.get("YT_PROXY", "").rstrip("/")
 
 
 class InnertubeError(Exception):
@@ -42,6 +47,17 @@ def player(url: str) -> Dict[str, Any]:
         "contentCheckOk": True,
         "racyCheckOk": True,
     }).encode()
+    if PROXY:
+        get = urllib.request.Request(f"{PROXY}/raw?v={vid}", headers={"User-Agent": UA})
+        try:
+            with urllib.request.urlopen(get, timeout=40) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+        except Exception as exc:  # noqa: BLE001
+            raise InnertubeError(f"YouTube lookup failed: {exc}") from exc
+        status = (data.get("playabilityStatus") or {})
+        if status.get("status") != "OK":
+            raise InnertubeError("Video unavailable: " + (status.get("reason") or "unknown"))
+        return data
     req = urllib.request.Request(
         "https://www.youtube.com/youtubei/v1/player?prettyPrint=false", data=body,
         headers={"Content-Type": "application/json", "User-Agent": UA,
@@ -165,6 +181,9 @@ def audio_options(data: Dict[str, Any], fs: Dict[str, List[Dict[str, Any]]],
 
 def fetch(url: str, dest: str, on_progress=None, ua: str = UA) -> int:
     """Download a stream URL to dest, reporting progress 0-100."""
+    if PROXY and "googlevideo.com" in url:
+        name = os.path.basename(dest) or "stream"
+        url = f"{PROXY}/dl?u={urllib.parse.quote(url, safe='')}&n={urllib.parse.quote(name)}"
     req = urllib.request.Request(url, headers={"User-Agent": ua})
     total = 0
     got = 0
