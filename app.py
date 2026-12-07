@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 import yt_dlp
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 WORK = Path(os.environ.get("MEDIAFORGE_WORK", "/tmp/mediaforge"))
 WORK.mkdir(parents=True, exist_ok=True)
 
@@ -226,6 +226,37 @@ def root():
 @app.get("/health")
 def health():
     return {"ok": True, "ffmpeg": bool(FFMPEG)}
+
+
+@app.get("/api/itest")
+def api_itest(v: str = "dQw4w9WgXcQ"):
+    """Test YouTube's own innertube player API from this host."""
+    import urllib.request
+    body = json.dumps({
+        "context": {"client": {"clientName": "ANDROID_VR", "clientVersion": "1.60.19",
+                               "deviceMake": "Oculus", "deviceModel": "Quest 3",
+                               "androidSdkVersion": 32, "osName": "Android", "osVersion": "12",
+                               "hl": "en", "gl": "US"}},
+        "videoId": v, "contentCheckOk": True, "racyCheckOk": True,
+    }).encode()
+    req = urllib.request.Request(
+        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false", data=body,
+        headers={"Content-Type": "application/json",
+                 "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12; en_US; Quest 3) gzip",
+                 "X-YouTube-Client-Name": "28", "X-YouTube-Client-Version": "1.60.19"})
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            d = json.loads(r.read().decode())
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:200]}
+    sd = d.get("streamingData") or {}
+    ps = d.get("playabilityStatus") or {}
+    return {"ok": ps.get("status") == "OK", "status": ps.get("status"), "reason": ps.get("reason"),
+            "adaptive": len(sd.get("adaptiveFormats") or []),
+            "progressive": len(sd.get("formats") or []),
+            "sample": [{"itag": f.get("itag"), "q": f.get("qualityLabel"), "len": f.get("contentLength")}
+                       for f in (sd.get("adaptiveFormats") or [])[:4]],
+            "title": (d.get("videoDetails") or {}).get("title")}
 
 
 @app.get("/api/diag")
