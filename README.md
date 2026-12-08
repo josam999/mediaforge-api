@@ -1,6 +1,6 @@
-# MediaForge engine
+# DownloadForge engine
 
-Small HTTP API behind the MediaForge web app (https://josam999.github.io/mediaforge/).
+Small HTTP API behind the DownloadForge web app (https://josam999.github.io/DownloadForge/).
 It reads a video link with yt-dlp, reports the real quality and audio options with
 their real byte sizes, then prepares the file with ffmpeg and serves it.
 
